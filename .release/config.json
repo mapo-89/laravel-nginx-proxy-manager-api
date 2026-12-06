@@ -15,7 +15,13 @@
         "prepare_ci": {
             "workflows": [
                 "main.yml"
-            ]
+            ],
+            "repository": "mapo-89/laravel-nginx-proxy-manager-api"
+        },
+        "prepare_label": {
+            "scope": "repository",
+            "name": "release-ready",
+            "id": 13030588674
         }
     }
 }

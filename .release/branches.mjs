@@ -39,7 +39,7 @@ export function startRelease(version = '', bump = 'patch') {
     return prefix + number
 }
 
-export function prepareRelease(notesFile = null) {
+export function prepareRelease() {
     clean()
     const branch = git('branch', '--show-current')
     const number = branchVersion(branch)
@@ -49,14 +49,14 @@ export function prepareRelease(notesFile = null) {
     if (plan.is_existing_release === 'true') throw new Error('Released versions are immutable')
     if (git('rev-parse', main) === git('rev-parse', 'HEAD')) throw new Error('Integrate and commit the release changes first.')
     const settings = config()
-    if (!notesFile && git('log', '-1', '--format=%s') === `⚙️ Chore: set version to ${number}`) {
+    if (git('log', '-1', '--format=%s') === `⚙️ Chore: set version to ${number}`) {
         verifyPreparedRelease('HEAD', number)
         return number
     }
     requireGreenCi(settings, branch, git('rev-parse', 'HEAD'))
     if (settings.prepare_command) execFileSync(settings.prepare_command[0], [...settings.prepare_command.slice(1), number], { stdio: 'inherit' })
     syncVersion(number)
-    const notes = notesFile ? readFileSync(notesFile, 'utf8') : releaseNotes(number, 'HEAD', null, null, false)
+    const notes = releaseNotes(number, 'HEAD', null, null, false)
     const hadChangelog = existsSync('CHANGELOG.md')
     const original = hadChangelog ? readFileSync('CHANGELOG.md', 'utf8') : ''
     // Only the untagged version of this release branch may be refreshed.
@@ -104,12 +104,12 @@ export function checkPullRequest(base, head, ref, baseRef = null, draft = false)
 
 export function main(argv = process.argv.slice(2)) {
     const [command, ...args] = argv
-    const { values } = parseArgs({ args, options: { version: { type: 'string' }, 'notes-file': { type: 'string' }, bump: { type: 'string', default: 'patch' }, base: { type: 'string' }, 'base-ref': { type: 'string' }, head: { type: 'string' }, ref: { type: 'string', default: 'HEAD' }, draft: { type: 'boolean', default: false } } })
+    const { values } = parseArgs({ args, options: { version: { type: 'string' }, bump: { type: 'string', default: 'patch' }, base: { type: 'string' }, 'base-ref': { type: 'string' }, head: { type: 'string' }, ref: { type: 'string', default: 'HEAD' }, draft: { type: 'boolean', default: false } } })
     if (command === 'start') console.log(startRelease(values.version, values.bump))
-    else if (command === 'prepare') console.log(prepareRelease(values['notes-file']))
+    else if (command === 'prepare') console.log(prepareRelease())
     else if (command === 'merge') throw new Error('Merge releases only through a reviewed pull request; local main merges are disabled.')
     else if (command === 'check-pr') checkPullRequest(values.base, values.head, values.ref, values['base-ref'], values.draft)
-    else throw new Error('Usage: node .release/branches.mjs <start [--version X.Y.Z|--bump patch|minor|major]|prepare [--notes-file FILE]|check-pr --base BRANCH --head BRANCH --ref SHA --base-ref BASE_SHA [--draft]>')
+    else throw new Error('Usage: node .release/branches.mjs <start [--version X.Y.Z|--bump patch|minor|major]|prepare|check-pr --base BRANCH --head BRANCH --ref SHA --base-ref BASE_SHA [--draft]>')
 }
 
 if (isMain(import.meta.url)) {

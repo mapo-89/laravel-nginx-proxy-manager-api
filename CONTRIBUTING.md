@@ -59,10 +59,10 @@ If the project maintainer has any additional requirements, you will find them li
 Feature branches start from main and are squash-merged into release/X.Y.Z.
 Alternatively or additionally, commit directly on release/X.Y.Z; these commits
 remain separate and do not require squashing. Ordinary commits do not rewrite
-version metadata or CHANGELOG.md. Once the release scope is complete, run
-`node .release/branches.mjs prepare` once to collect all changes on that branch.
-If more commits follow, refresh preparation and checks together at finalization,
-rather than after each commit. Then merge the prepared release into main through
+version metadata or CHANGELOG.md. Maintainers collect the intended changes in a
+draft release PR. Release notes are generated automatically from categorized commits. Once all CI
+checks pass, the maintainer uses the `release-ready` label to prepare the version.
+Further changes require fresh CI and a new approval. Then merge the prepared release into main through
 a reviewed GitHub PR with a merge commit titled `🚀 Release: X.Y.Z`. Local main
 merges, direct pushes to main, and administrator bypasses are forbidden. Publish
 the tested merge commit. After successful publication and verification, the
@@ -79,7 +79,9 @@ Use `composer format` to apply PHP style fixes. CI only checks files and never
 commits formatting changes. The audit needs network access.
 
 CI runs quality checks, release-policy checks, and the PHP/Laravel test matrix in
-`.github/workflows/main.yml`. It supports PHP 8.4/8.5 and Laravel 12/13. Laravel 11
+`.github/workflows/main.yml`. It uses public dependencies and does not need access
+to a private CI-standards repository. Fork PRs use the same full checks against
+the active release branch; contact the maintainer for the current contribution target. It supports PHP 8.4/8.5 and Laravel 12/13. Laravel 11
 is no longer supported. The Release workflow publishes only a successfully tested
 main merge; manual publication requires successful push CI for that exact SHA.
 
