@@ -2,6 +2,17 @@ import { execFileSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { isMain } from './release.mjs'
 
+// GitHub may return runs created in the same second in either order.
+// Workflow run numbers identify their actual order independently of timestamps.
+export function latestExactRun(runs, branch, sha, event) {
+    if (!Array.isArray(runs)) return undefined
+    const matching = runs.filter(run => run.headSha === sha && run.headBranch === branch && run.event === event)
+    if (!matching.length || matching.some(run => !Number.isSafeInteger(run.number) || run.number < 1)) return undefined
+    const newest = Math.max(...matching.map(run => run.number))
+    const candidates = matching.filter(run => run.number === newest)
+    return candidates.length === 1 ? candidates[0] : undefined
+}
+
 export function requireGreenCi(settings, branch, sha, execute = execFileSync) {
     const check = settings.branch_workflow?.prepare_ci
     if (!check) return
@@ -18,15 +29,15 @@ export function requireGreenCi(settings, branch, sha, execute = execFileSync) {
             } else if (settings.hosting === 'github') {
                 runs = JSON.parse(execute('gh', [
                     'run', 'list', '--workflow', workflow, '--branch', branch,
+                    ...(check.repository ? ['--repo', check.repository] : []),
                     '--commit', sha, '--event', 'pull_request', '--limit', '100',
-                    '--json', 'headSha,headBranch,event,status,conclusion',
+                    '--json', 'number,headSha,headBranch,event,status,conclusion',
                 ], options))
             } else throw new Error('Unsupported CI host')
         } catch {
             throw new Error(`Cannot verify ${workflow} CI. Check host configuration and read access (${settings.hosting === 'gitea' ? 'GITEA_TOKEN' : 'gh auth status'}); no version has been prepared.`)
         }
-        // APIs list newest runs first; never hide a pending/failed run with an older success.
-        const latest = Array.isArray(runs) && runs.find(run => run.headSha === sha && run.headBranch === branch && run.event === 'pull_request')
+        const latest = latestExactRun(runs, branch, sha, 'pull_request')
         if (!['completed', 'success'].includes(latest?.status) || latest?.conclusion !== 'success') {
             throw new Error(`Wait for successful release PR CI (${workflow}) on the exact current commit before preparing the version. Keep the PR in draft until preparation is complete.`)
         }
@@ -44,7 +55,7 @@ export async function giteaRuns(check, request = fetch, token = process.env.GITE
     if (!response.ok) throw new Error(`Gitea CI query failed (HTTP ${response.status}).`)
     const data = await response.json()
     if (!Array.isArray(data.workflow_runs)) throw new Error('Invalid Gitea workflow response.')
-    return data.workflow_runs.map(run => ({ headSha: run.head_sha, headBranch: run.head_branch, event: run.event, status: run.status, conclusion: run.conclusion }))
+    return data.workflow_runs.map(run => ({ number: run.run_number, headSha: run.head_sha, headBranch: run.head_branch, event: run.event, status: run.status, conclusion: run.conclusion }))
 }
 
 if (isMain(import.meta.url)) {

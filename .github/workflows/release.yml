@@ -62,13 +62,13 @@ jobs:
                   node .github/scripts/releases.mjs plan
                   --event "$RELEASE_EVENT" --bump "$INPUT_BUMP" --version "$INPUT_VERSION"
 
-            - name: Verify CI for manual release
-              if: steps.plan.outputs.should_release == 'true' && github.event_name == 'workflow_dispatch'
+            - name: Verify latest successful CI on main
+              if: steps.plan.outputs.should_release == 'true'
               env:
                   GH_TOKEN: ${{ github.token }}
                   RELEASE_SHA: ${{ steps.plan.outputs.sha }}
               run: |
-                  result="$(gh run list --workflow main.yml --commit "$RELEASE_SHA" --event push --json conclusion --jq 'any(.[]; .conclusion == "success")')"
+                  result="$(gh run list --workflow main.yml --commit "$RELEASE_SHA" --branch main --event push --limit 100 --json number,status,conclusion --jq 'sort_by(.number) | last | .status == "completed" and .conclusion == "success"')"
                   if [ "$result" != true ]; then
                       echo 'A successful run-tests push workflow is required for this exact commit.'
                       exit 1
