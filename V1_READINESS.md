@@ -1,8 +1,8 @@
-# Version 1.0 readiness
+# Version 1.0 verification record
 
-This is a verification checklist, not a publication authorization. Version 1.0.0
-and its release PR are being prepared at the user's request; merging and
-publication still require explicit authorization and the required PR review.
+Version 1.0.0 was published on October 31, 2026. This page records
+[the release](https://github.com/mapo-89/laravel-nginx-proxy-manager-api/releases/tag/v1.0.0)
+and the integration-test setup.
 
 ## Implemented prerequisites
 
@@ -17,23 +17,21 @@ publication still require explicit authorization and the required PR review.
 - [x] Add a `CI gate` that fails when any required job fails, is cancelled or is
   skipped. The Release workflow still requires successful CI for its exact SHA.
 
-## Evidence required before declaring 1.0 ready
+## Evidence recorded for 1.0
 
 - [x] A successful `run-tests` workflow for the implemented release candidate:
   quality, release tooling, the full lowest/stable PHP matrix and all real NPM
   integration jobs. See the recorded live evidence below.
-- [ ] A reviewer accepts the documented API boundaries and NPM support baseline.
 - [x] GitHub enforces the intended main-branch rules below.
 - [x] Authorize 1.0.0 and finalize the release scope after the technical API review.
-- [ ] Validate the prepared `release/1.0.0` candidate through its release PR CI.
+- [x] Publish the validated merge through [release PR #4](https://github.com/mapo-89/laravel-nginx-proxy-manager-api/pull/4).
 
 The technical API review on 2026-10-31 compared `API.md` and README examples with
 resource signatures, authentication and renewal, exceptions, validation,
 configuration, model serialization and the regression/integration coverage. No
 blocking discrepancy was found. The reviewed boundaries retain opt-in GET
 caching without write invalidation, proxy-only creation, NPM 2.16.0 as the live
-baseline and no claim of successful external ACME issuance. Human acceptance of
-that contract remains part of the required release PR review.
+baseline and no claim of successful external ACME issuance.
 
 The live test does not request public certificates or contact Let's Encrypt.
 Successful ACME issuance/renewal requires a separate controlled environment with
@@ -63,7 +61,7 @@ CLI on 2026-10-31. It enforces:
 
 1. Required status check: **CI gate** from `main.yml` (GitHub Actions).
 2. Require the branch to include the latest main before merging.
-3. Require a reviewed PR and preserve the existing approval requirement.
+3. Require a PR with zero mandatory approving reviews.
 4. Allow release PRs to reach main only through a **merge commit**.
 5. No bypass actors; non-fast-forward updates remain prohibited.
 
@@ -79,9 +77,9 @@ Committing this verification record does not itself change hosted settings.
 
 ## Running the real integration test
 
-Use a dedicated, disposable NPM 2.16.0 instance initialized with
-`INITIAL_ADMIN_EMAIL` and `INITIAL_ADMIN_PASSWORD`. CI provisions one automatically
-for each PHP/Laravel combination. The test creates uniquely named resources and
+Use a dedicated, disposable NPM instance initialized with `INITIAL_ADMIN_EMAIL`
+and `INITIAL_ADMIN_PASSWORD`. The current CI matrix provisions pinned 2.16.0 and
+2.17.1 instances for each PHP/Laravel combination. The test creates uniquely named resources and
 a temporary administrator for 2FA; it does not modify the supplied admin's 2FA.
 Cleanup attempts to remove every resource it created, even on failure.
 

@@ -71,3 +71,13 @@ it('preserves transport exceptions for certificate requests', function () {
 
     expect(fn () => $this->api->certs()->all())->toThrow(ConnectionException::class);
 });
+
+it('reports an invalid successful API response through the documented exception family', function () {
+    Http::fake([
+        'https://npm.example.test/api/' => Http::response('<html>Maintenance</html>', 200),
+        'https://npm.example.test/api/nginx/certificates' => Http::response('true', 200),
+    ]);
+
+    expect(fn () => $this->api->health()->check())->toThrow(RuntimeException::class)
+        ->and(fn () => $this->api->certs()->all())->toThrow(RuntimeException::class);
+});

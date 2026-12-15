@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { appendFileSync } from 'node:fs'
-import { requireGreenCi } from './ci.mjs'
-import { unreleasedSection } from './changelog.mjs'
+import { mergedReleasePr, requireGreenCi } from './ci.mjs'
+import { removeReleaseEntry, renderChangelog } from './changelog.mjs'
 import { config, git, isMain, releaseNotes, stableTags, verifyPreparedRelease, verifyReleaseMerge, versionTuple } from './release.mjs'
 
 const shaPattern = /^[a-f0-9]{40}$/
@@ -22,7 +22,7 @@ function tree(ref) {
 }
 
 // The package has no version files: only its exact generated changelog can
-// qualify. Legacy Unreleased formats intentionally fall back to full CI.
+// qualify, with the same renderer as the preparation command.
 export function verifyChangelogOnly(settings, source, prepared, version) {
     if (settings.version_commit !== false || settings.version_files?.length
         || settings.version_text_files?.length || settings.prepare_paths?.length
@@ -34,33 +34,19 @@ export function verifyChangelogOnly(settings, source, prepared, version) {
     assert.ok(['100644', '100755'].includes(beforeMode) && beforeMode === afterMode, 'Changelog file mode changed')
 
     const originalBytes = blob(source, 'CHANGELOG.md')
-    let original = originalBytes.toString('utf8')
+    const original = originalBytes.toString('utf8')
     assert.deepEqual(Buffer.from(original), originalBytes, 'Changelog is not valid UTF-8')
-    if (unreleasedSection(original)) throw new Error('Legacy Unreleased entries require full CI')
 
-    // Refreshing an untagged preparation is allowed; published entries never are.
     const number = versionTuple(version).join('.')
     if (stableTags(source).some(([parts]) => parts.join('.') === number)) throw new Error('Published changelog entries are immutable')
-    const header = new RegExp(`^##[ \\t]+\\[?v?${number.replaceAll('.', '\\.')}\\]?(?=[ \\t]|$)[^\\n]*(?:\\n|$)`, 'm').exec(original)
-    if (header) {
-        const after = header.index + header[0].length
-        const next = /^##[ \t]+/m.exec(original.slice(after))
-        original = original.slice(0, header.index) + original.slice(next ? after + next.index : original.length)
-    }
-
-    const notes = releaseNotes(number, source, null, null, false).trim()
-    const body = notes.slice(notes.indexOf('\n') + 1).trim()
-    if (!body) throw new Error('Empty generated notes')
-    const date = git('log', '-1', '--format=%cs', source)
-    const entry = `## ${settings.tag_prefix ?? ''}${number} - ${date}\n\n${body}\n\n`
-    const position = /^##[ \t]+/m.exec(original)?.index ?? original.length
-    let prefix = original.slice(0, position)
-    if (prefix && !prefix.endsWith('\n\n')) prefix = prefix.replace(/\n*$/, '') + '\n\n'
-    assert.deepEqual(blob(prepared, 'CHANGELOG.md'), Buffer.from(prefix + entry + original.slice(position)),
+    const expected = renderChangelog(removeReleaseEntry(original, number), number,
+        releaseNotes(number, source, null, null, false), git('log', '-1', '--format=%cs', source),
+        settings.tag_prefix, original)
+    assert.deepEqual(blob(prepared, 'CHANGELOG.md'), Buffer.from(expected),
         'Changelog differs from the exact generated notes')
 }
 
-function preparationSource(settings, prepared, branch, base) {
+export function preparationSource(settings, prepared, branch, base) {
     const workflow = settings.branch_workflow
     const version = git('log', '-1', '--format=%s', prepared).match(/^⚙️ Chore: set version to (\d+\.\d+\.\d+)$/)?.[1]
     if (!version || branch !== workflow.release_prefix + version) throw new Error('Not a matching prepared release')
@@ -88,7 +74,10 @@ export function decideReleaseChecks(settings, context, verifyCi = requireGreenCi
             // PR CI checks out GitHub's merge tree; it must be content-identical to the proposed head.
             assert.equal(tree('HEAD'), tree(context.sha))
             const source = preparationSource(settings, context.sha, context.branch, 'refs/remotes/origin/' + workflow.main)
-            verifyCi(settings, context.branch, source)
+            const scope = checks.exact_pull_request
+                ? { number: context.number, baseSha: git('rev-parse', 'refs/remotes/origin/' + workflow.main) }
+                : null
+            verifyCi(settings, context.branch, source, undefined, scope)
             return { metadata_only: true, reason: 'Exact generated changelog and successful source PR CI verified.' }
         }
 
@@ -100,8 +89,11 @@ export function decideReleaseChecks(settings, context, verifyCi = requireGreenCi
             assert.equal(tree(context.sha), tree(prepared))
             const branch = workflow.release_prefix + version
             const source = preparationSource(settings, prepared, branch, base)
-            verifyCi(settings, branch, source)
-            verifyCi(settings, branch, prepared)
+            const scope = checks.exact_pull_request
+                ? { number: mergedReleasePr(settings, context.sha, prepared, branch, base).number, baseSha: base }
+                : null
+            verifyCi(settings, branch, source, undefined, scope)
+            verifyCi(settings, branch, prepared, undefined, scope)
             return { metadata_only: true, reason: 'Identical release merge and successful source and prepared PR CI verified.' }
         }
     } catch {
@@ -116,6 +108,7 @@ if (isMain(import.meta.url)) {
         branch: process.env.CI_SOURCE_BRANCH,
         event: process.env.CI_SOURCE_EVENT,
         base: process.env.CI_SOURCE_BASE,
+        number: Number(process.env.CI_PR_NUMBER),
         sourceRepository: process.env.CI_SOURCE_REPOSITORY,
         actor: process.env.CI_SOURCE_ACTOR === 'dependabot[bot]' || process.env.GITHUB_ACTOR === 'dependabot[bot]'
             ? 'dependabot[bot]' : process.env.CI_SOURCE_ACTOR,

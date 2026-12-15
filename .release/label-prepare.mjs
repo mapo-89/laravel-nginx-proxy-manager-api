@@ -85,16 +85,21 @@ export async function prepareFromLabel({ settings, event, eventName, actor, numb
     if (!['labeled', 'label_updated'].includes(event.action) && eventName !== 'workflow_dispatch') return 'No new approval event.'
     if (!await host.canApprove(actor)) throw new Error('Release approval requires repository write permission')
     if (!pr.draft) throw new Error('Keep the release PR in draft until version preparation completes')
-    requireGreenCi(settings, target.branch, target.sha, execute)
+    const pullRequest = { number, baseSha: pr.base.sha }
+    requireGreenCi(settings, target.branch, target.sha, execute, pullRequest)
     const fresh = await api(`/pulls/${number}`)
-    if (fresh.head.sha !== target.sha || !hasReleaseLabel(fresh, gate)) throw new Error('Release approval changed during validation')
+    if (fresh.head.sha !== target.sha || fresh.base.sha !== pr.base.sha || !hasReleaseLabel(fresh, gate)) throw new Error('Release approval changed during validation')
     execute('git', ['config', 'user.name', 'release-automation'])
     execute('git', ['config', 'user.email', settings.hosting === 'github'
         ? '41898282+github-actions[bot]@users.noreply.github.com' : 'release-automation@users.noreply.git.postler.de'])
-    execute(process.execPath, ['.release/branches.mjs', 'prepare'], { stdio: 'inherit', env: process.env })
+    const args = ['.release/branches.mjs', 'prepare']
+    if (settings.branch_workflow.prepare_ci.exact_pull_request) {
+        args.push('--pr-number', String(number), '--base-sha', pullRequest.baseSha)
+    }
+    execute(process.execPath, args, { stdio: 'inherit', env: process.env })
     verifyPreparedRelease('HEAD', target.version)
     const current = await api(`/pulls/${number}`)
-    if (current.head.sha !== target.sha || !hasReleaseLabel(current, gate)) throw new Error('Release approval changed before push')
+    if (current.head.sha !== target.sha || current.base.sha !== pr.base.sha || !hasReleaseLabel(current, gate)) throw new Error('Release approval changed before push')
     // Bind approval to the exact generated result, including project-specific
     // preparation metadata; a later edit has a different SHA and loses approval.
     await api(statusPath(target.sha), 'POST', {

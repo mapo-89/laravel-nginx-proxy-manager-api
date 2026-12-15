@@ -43,15 +43,30 @@ class ApiClient
             'connect_timeout' => config('nginx-proxy-manager-api.connect_timeout', 3),
         ], $this->config ?? []);
 
-        if (! isset($config['url'])) {
+        if (! is_string($config['url']) || trim($config['url']) === '') {
             throw new \InvalidArgumentException("Config must include 'url'.");
         }
 
-        if ($requireAuthentication && empty($config['token']) && ! isset($config['email'], $config['password'])) {
+        if ($requireAuthentication && $this->explicitToken($config) === null && ! $this->hasCredentials($config)) {
             throw new \InvalidArgumentException("Config must include 'email' and 'password', or a bearer 'token'.");
         }
 
         return $config;
+    }
+
+    /** @param  array<string, mixed>  $config */
+    private function explicitToken(array $config): ?string
+    {
+        $token = $config['token'] ?? null;
+
+        return is_string($token) && trim($token) !== '' ? $token : null;
+    }
+
+    /** @param  array<string, mixed>  $config */
+    private function hasCredentials(array $config): bool
+    {
+        return is_string($config['email']) && trim($config['email']) !== ''
+            && is_string($config['password']) && $config['password'] !== '';
     }
 
     protected function normalizeBaseUrl(string $url): string
@@ -67,8 +82,9 @@ class ApiClient
     public function getToken(): string
     {
         $config = $this->getConfig();
-        if (is_string($config['token'] ?? null) && $config['token'] !== '') {
-            return $config['token'];
+        $token = $this->explicitToken($config);
+        if ($token !== null) {
+            return $token;
         }
         $cacheKey = $this->getTokenCacheKey($config);
 
@@ -92,7 +108,11 @@ class ApiClient
     /** @return array{token: string, expires: mixed, two_factor: bool} */
     public function authenticate(?string $code = null): array
     {
-        $config = $this->getConfig();
+        $config = $this->getConfig(requireAuthentication: false);
+        if (! $this->hasCredentials($config)) {
+            throw new \InvalidArgumentException("Config must include 'email' and 'password' for login.");
+        }
+
         try {
             $response = Http::acceptJson()->withoutRedirecting()->connectTimeout($config['connect_timeout'])->timeout($config['timeout'])
                 ->post($this->normalizeBaseUrl($config['url']).'tokens', ['identity' => $config['email'], 'secret' => $config['password']]);
@@ -161,16 +181,14 @@ class ApiClient
         if ($this->shouldCacheResponse($method, $asArray, $config)) {
             $cacheKey = $this->getResponseCacheKey($method, $endpoint, $parameters, $asArray, $config);
 
-            if (Cache::has($cacheKey)) {
-                return Cache::get($cacheKey);
+            $cached = Cache::get($cacheKey);
+            if ($cached !== null) {
+                return $cached;
             }
 
             $response = $this->performRequest($method, $baseUrl, $endpoint, $parameters);
             $result = $asArray ? $response->json() : $response->body();
-
-            if ($response->successful()) {
-                Cache::put($cacheKey, $result, $config['response_cache_ttl'] * 60);
-            }
+            Cache::put($cacheKey, $result, $config['response_cache_ttl'] * 60);
 
             return $result;
         }
@@ -190,16 +208,17 @@ class ApiClient
 
         $response = Http::withToken($apiToken)->acceptJson()->withoutRedirecting()->connectTimeout($config['connect_timeout'])->timeout($config['timeout'])->$method($baseUrl.ltrim($endpoint, '/'), $parameters);
 
-        if ($response->status() === 401 && empty($config['token'])) {
+        if ($response->status() === 401 && $this->explicitToken($config) === null) {
             Cache::forget($this->getTokenCacheKey($config));
             $response = Http::withToken($this->getToken())->acceptJson()->withoutRedirecting()->connectTimeout($config['connect_timeout'])->timeout($config['timeout'])->$method($baseUrl.ltrim($endpoint, '/'), $parameters);
             if ($response->status() === 401) {
-                throw new UnauthorizedException('Unauthorized: Check your token');
+                throw new UnauthorizedException('Unauthorized: Check your token', 401);
             }
         }
 
         if (! $response->successful()) {
-            throw new \RuntimeException('Nginx Proxy Manager request failed (HTTP '.$response->status().').');
+            $retryAfter = $response->header('Retry-After');
+            throw new ApiRequestException($response->status(), $retryAfter === '' ? null : $retryAfter);
         }
 
         return $response;
@@ -219,7 +238,19 @@ class ApiClient
      */
     protected function getResponseCacheKey(string $method, string $endpoint, array $parameters, bool $asArray, array $config): string
     {
-        return 'npm-api-response-'.md5($config['url'].($config['email'] ?? '').hash('sha256', ($config['token'] ?? '').($config['password'] ?? '')).$method.$endpoint.json_encode($parameters).($asArray ? '1' : '0'));
+        $token = $this->explicitToken($config);
+        $identity = $token === null
+            ? ['password', $config['email'], $config['password']]
+            : ['bearer', $token];
+
+        return 'npm-api-response-'.hash('sha256', json_encode([
+            $this->normalizeBaseUrl($config['url']),
+            $identity,
+            $method,
+            ltrim($endpoint, '/'),
+            $parameters,
+            $asArray,
+        ], JSON_THROW_ON_ERROR));
     }
 
     // ========================= base methods ======================================
@@ -229,6 +260,18 @@ class ApiClient
     public function get(string $url = '', array $parameters = [], bool $asArray = true): mixed
     {
         return $this->execute('get', $url, $parameters, $asArray);
+    }
+
+    /**
+     * Read current server state without consulting or populating the response cache.
+     *
+     * @param  array<string, mixed>  $parameters
+     */
+    public function getFresh(string $url = '', array $parameters = []): mixed
+    {
+        $config = $this->getConfig();
+
+        return $this->performRequest('get', $this->normalizeBaseUrl($config['url']), $url, $parameters)->json();
     }
 
     /**

@@ -134,7 +134,7 @@ test('the existing required release-tooling job gates every NPM application job'
     assert.match(workflow, /release-tooling:\n\s+name: Commit conventions and release tooling\n\s+outputs:\n\s+metadata_only: \$\{\{ steps\.snapshot\.outputs\.metadata_only \}\}/)
     for (const name of ['quality', 'test', 'integration']) {
         const section = workflow.split('  ' + name + ':\n')[1].split(/\n  [a-z-]+:\n/)[0]
-        assert.match(section, /needs: release-tooling\n\s+if: needs\.release-tooling\.outputs\.metadata_only != 'true'/)
+        assert.match(section, /needs: release-tooling\n\s+if: \$\{\{ !cancelled\(\) && needs\.release-tooling\.outputs\.metadata_only != 'true' \}\}/)
     }
     assert.match(workflow, /run: node \.release\/release-check\.mjs/)
     assert.doesNotMatch(workflow, /CI_STANDARDS_TOKEN|git\.postler\.de|\.ci\/bootstrap/)

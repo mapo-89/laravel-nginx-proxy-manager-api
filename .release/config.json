@@ -16,7 +16,8 @@
             "workflows": [
                 "main.yml"
             ],
-            "repository": "mapo-89/laravel-nginx-proxy-manager-api"
+            "repository": "mapo-89/laravel-nginx-proxy-manager-api",
+            "exact_pull_request": true
         },
         "prepare_label": {
             "scope": "repository",

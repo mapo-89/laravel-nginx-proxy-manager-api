@@ -1,8 +1,10 @@
 <?php
 
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Config;
 use Illuminate\Support\Facades\Http;
 use Mapo89\LaravelNginxProxyManagerApi\Api\Utils\ApiClient;
+use Mapo89\LaravelNginxProxyManagerApi\Api\Utils\ApiRequestException;
 use Mapo89\LaravelNginxProxyManagerApi\Api\Utils\TwoFactorRequiredException;
 use Mapo89\LaravelNginxProxyManagerApi\NginxProxyManagerApi;
 
@@ -218,4 +220,54 @@ it('still requires credentials for login and an instance URL for renewal', funct
         ->toThrow(InvalidArgumentException::class);
 
     Http::assertNothingSent();
+});
+
+it('requires password credentials specifically for authenticate', function () {
+    Config::set('nginx-proxy-manager-api.email', null);
+    Config::set('nginx-proxy-manager-api.password', null);
+    Http::fake();
+    $client = new ApiClient(['url' => 'https://npm.example.test', 'token' => 'fixture']);
+
+    expect(fn () => $client->authenticate())->toThrow(InvalidArgumentException::class);
+    expect($client->getToken())->toBe('fixture');
+    Http::assertNothingSent();
+});
+
+it('exposes an HTTP status and retry information without the response body', function (?string $retryAfter) {
+    Http::fake(['*' => Http::response(['private' => 'sensitive'], 429, $retryAfter === null ? [] : ['Retry-After' => $retryAfter])]);
+    $client = new ApiClient(['url' => 'https://npm.example.test', 'token' => 'fixture']);
+
+    try {
+        $client->get();
+        $this->fail('Expected an API request exception.');
+    } catch (ApiRequestException $exception) {
+        expect($exception->status)->toBe(429)
+            ->and($exception->getCode())->toBe(429)
+            ->and($exception->retryAfter)->toBe($retryAfter)
+            ->and($exception->getMessage())->not->toContain('sensitive');
+    }
+})->with(['2', '0', null]);
+
+it('falls through directly to HTTP after a response cache miss', function () {
+    Cache::shouldReceive('get')->once()->andReturnNull();
+    Cache::shouldReceive('put')->once();
+    Http::fake(['*' => Http::response(['status' => 'OK'])]);
+
+    $client = new ApiClient(['url' => 'https://npm.example.test', 'token' => 'fixture', 'cache_responses' => true]);
+
+    expect($client->get())->toBe(['status' => 'OK']);
+    Http::assertSentCount(1);
+});
+
+it('isolates cached responses by bearer identity and raw representation', function () {
+    Http::fake(['*' => Http::sequence()->push(['account' => 'first'])->push(['account' => 'second'])->push('raw')]);
+    $config = ['url' => 'https://npm.example.test', 'cache_responses' => true];
+    $first = new ApiClient([...$config, 'token' => 'first']);
+    $second = new ApiClient([...$config, 'token' => 'second']);
+
+    expect($first->get())->toBe(['account' => 'first'])
+        ->and($second->get())->toBe(['account' => 'second'])
+        ->and($first->get())->toBe(['account' => 'first'])
+        ->and($first->get(asArray: false))->toBe('raw');
+    Http::assertSentCount(3);
 });

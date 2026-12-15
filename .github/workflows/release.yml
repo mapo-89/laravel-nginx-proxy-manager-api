@@ -34,6 +34,7 @@ jobs:
             contents: write
             actions: read
             pull-requests: read
+            statuses: read
         steps:
             - name: Check release branch
               env:
@@ -73,6 +74,14 @@ jobs:
                       echo 'A successful run-tests push workflow is required for this exact commit.'
                       exit 1
                   fi
+
+            - name: Verify the approved and tested release pull request
+              if: steps.plan.outputs.should_release == 'true'
+              env:
+                  GH_TOKEN: ${{ github.token }}
+                  RELEASE_SHA: ${{ steps.plan.outputs.sha }}
+                  RELEASE_VERSION: ${{ steps.plan.outputs.version }}
+              run: node .release/approval.mjs --merge "$RELEASE_SHA" --version "$RELEASE_VERSION"
 
             - name: Generate release notes
               if: steps.plan.outputs.should_release == 'true'
@@ -118,6 +127,8 @@ jobs:
               run: |
                 set -euo pipefail
                 gh api "repos/$GITHUB_REPOSITORY/releases/tags/$RELEASE_TAG" > "$RUNNER_TEMP/published-release.json"
-                gh api "repos/$GITHUB_REPOSITORY/pulls?state=open&base=release/$RELEASE_VERSION&per_page=1" > "$RUNNER_TEMP/open-release-prs.json"
+                gh api --method GET "repos/$GITHUB_REPOSITORY/pulls" -f state=open -f base="release/$RELEASE_VERSION" -F per_page=1 > "$RUNNER_TEMP/open-release-targets.json"
+                gh api --method GET "repos/$GITHUB_REPOSITORY/pulls" -f state=open -f head="${GITHUB_REPOSITORY_OWNER}:release/$RELEASE_VERSION" -F per_page=1 > "$RUNNER_TEMP/open-release-sources.json"
+                jq -s 'add' "$RUNNER_TEMP/open-release-targets.json" "$RUNNER_TEMP/open-release-sources.json" > "$RUNNER_TEMP/open-release-prs.json"
                 node .release/cleanup.mjs --version "$RELEASE_VERSION" --sha "$RELEASE_SHA" \
                   --release-file "$RUNNER_TEMP/published-release.json" --open-prs-file "$RUNNER_TEMP/open-release-prs.json"

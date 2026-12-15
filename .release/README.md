@@ -210,7 +210,7 @@ for compatibility. Preserve historical tags and old version entries.
 ### Checks
 
 ```bash
-node --test .release/release.test.mjs .release/changelog.test.mjs .release/branches.test.mjs .release/ci.test.mjs .release/label-prepare.test.mjs .release/release-check.test.mjs
+node --test .release/release.test.mjs .release/changelog.test.mjs .release/branches.test.mjs .release/ci.test.mjs .release/label-prepare.test.mjs .release/release-check.test.mjs .release/approval.test.mjs
 node .release/release.mjs notes --version 1.3.0
 ```
 
@@ -270,6 +270,8 @@ for the short path. Main merges must also match the prepared tree and have
 successful CI for both the source and prepared commits. Forks, Dependabot,
 manual runs, other changes or missing proof run full CI. The aggregate `CI gate`
 requires release tooling and checks the expected job results in either case.
+Application checks still run when release policy fails, while the aggregate gate
+reports that policy failure.
 The short path never authorizes preparation, merging or publication.
 
 ## Label-driven release preparation
@@ -283,7 +285,8 @@ The repository's `release-ready` label is bound to the exact ID in
    that exact source commit.
 3. A maintainer with repository write access applies `release-ready`.
    `.github/workflows/release-prepare.yml` checks the label, actor, source commit
-   and CI, then creates and pushes the prepared version/changelog commit.
+   and CI on the exact PR head and main base, then creates and pushes the
+   prepared version/changelog commit.
 4. Mark the PR ready and wait for fresh CI on that commit. The built-in job token
    may not trigger ordinary CI on push, so this step is required. Merge only
    after maintainer review and explicit release authorization.
@@ -292,8 +295,20 @@ A label applied too early produces no version commit. After CI passes, remove
 and reapply the label. Where available, dispatching the preparation workflow on
 the release branch with `pr_number` is an explicit retry. Do not use manual
 local preparation to silently replace a failed label workflow. New source
-commits invalidate the label approval. Only the exact generated preparation
-commit retains approval, with its allowed metadata paths and file modes checked.
+commits invalidate the label approval. Ready-PR CI requires the recorded
+workflow approval, the exact generated changelog and successful source CI at
+the end of the required CI gate. A label change reruns these approval checks and
+also requires a successful regular PR run on the prepared commit. Label runs
+leave the regular runs and their CI evidence intact.
+
+Publication verifies the same approval and the source and prepared CI runs on the
+merged PR. A normal CI run records the tested PR and base SHA in its run title
+and in a successful release-tooling step. When GitHub reruns only failed jobs,
+the verifier accepts the most recent execution of the release-tooling job
+within that same workflow run. These records remain usable after the branch is
+deleted or GitHub stops returning the PR in its workflow-run metadata.
+Only the exact generated preparation commit retains approval, with its allowed
+metadata paths and file modes checked.
 Repeating the workflow does not create another version commit.
 
 Fork PRs run the full read-only test workflow; only same-repository release PRs

@@ -47,6 +47,9 @@ it('includes every required check in the CI workflow that authorizes publication
         ->and($workflow['on']['push']['branches'])->toBe(['main'])
         ->and($workflow['on'])->toHaveKey('workflow_dispatch')
         ->and($workflow['on']['pull_request']['branches'])->toBe(['main', 'release/**'])
+        ->and($workflow['on']['pull_request']['types'])->toContain('labeled', 'unlabeled')
+        ->and($workflow['run-name'])->toContain("format('Release approval change for PR #{0}'", "format('Release PR #{0} at base {1}'")
+        ->and($workflow['concurrency']['group'])->toContain("github.event.action == 'unlabeled'", "'approval' || 'source'")
         ->and($workflow['concurrency']['cancel-in-progress'])->toBeTrue()
         ->and($workflow['on']['push'])->not->toHaveKey('paths')
         ->and($workflow['jobs'])->toHaveKeys(['quality', 'release-tooling', 'test'])
@@ -69,20 +72,39 @@ it('includes every required check in the CI workflow that authorizes publication
     }
 });
 
+it('records the exact release PR snapshot and enforces workflow approval on the ready PR', function () {
+    $workflow = Yaml::parseFile(dirname(__DIR__, 2).'/.github/workflows/main.yml');
+    $steps = collect($workflow['jobs']['release-tooling']['steps']);
+    $snapshot = $steps->first(fn ($step) => str_starts_with($step['name'], 'Release PR #'));
+    $approval = collect($workflow['jobs']['ci']['steps'])->first(fn ($step) => str_contains($step['run'] ?? '', '.release/approval.mjs --pr'));
+
+    expect($snapshot)->not->toBeNull()
+        ->and($snapshot['name'])->toContain('github.event.pull_request.number', 'github.event.pull_request.base.sha')
+        ->and($snapshot['run'])->toContain('PR_BASE_SHA', 'PR_HEAD_SHA', '^{tree}')
+        ->and($approval)->not->toBeNull()
+        ->and($workflow['jobs']['ci']['permissions']['actions'])->toBe('read')
+        ->and($approval['env']['PR_ACTION'])->toBe('${{ github.event.action }}')
+        ->and($approval['run'])->toContain('--action "$PR_ACTION"')
+        ->and($approval['if'])->toContain("github.event.pull_request.base.ref == 'main'")->not->toContain('github.event.pull_request.draft');
+});
+
 it('runs guarded cleanup only after publication and tagged changelog verification', function () {
     $workflow = Yaml::parseFile(dirname(__DIR__, 2).'/.github/workflows/release.yml');
     $steps = collect($workflow['jobs']['release']['steps']);
+    $approvalIndex = $steps->search(fn ($step) => str_contains($step['run'] ?? '', '.release/approval.mjs --merge'));
     $publishIndex = $steps->search(fn ($step) => str_contains($step['run'] ?? '', 'gh release create'));
     $verifyIndex = $steps->search(fn ($step) => str_contains($step['run'] ?? '', '.release/publish-changelog.mjs'));
     $cleanupIndex = $steps->search(fn ($step) => str_contains($step['run'] ?? '', '.release/cleanup.mjs'));
 
-    expect($publishIndex)->not->toBeFalse()
+    expect($approvalIndex)->not->toBeFalse()
+        ->and($publishIndex)->not->toBeFalse()
+        ->and($publishIndex)->toBeGreaterThan($approvalIndex)
         ->and($verifyIndex)->not->toBeFalse()
         ->and($cleanupIndex)->not->toBeFalse()
         ->and($cleanupIndex)->toBeGreaterThan($verifyIndex)
         ->and($verifyIndex)->toBeGreaterThan($publishIndex)
         ->and($steps[$cleanupIndex]['if'])->not->toContain('always(', 'failure(', 'cancelled(')
-        ->and($steps[$cleanupIndex]['run'])->toContain('--release-file', '--open-prs-file');
+        ->and($steps[$cleanupIndex]['run'])->toContain('--release-file', '--open-prs-file', '-f base=', '-f head=');
 });
 
 it('requires real NPM integration as part of the aggregate CI gate', function () {
@@ -93,7 +115,7 @@ it('requires real NPM integration as part of the aggregate CI gate', function ()
     $composer = json_decode(file_get_contents(dirname(__DIR__, 2).'/composer.json'), true);
     $liveStep = collect($integration['steps'])->firstWhere('name', 'Test real NPM API');
 
-    expect($integration['strategy']['matrix']['npm'])->toBe(['2.16.0'])
+    expect($integration['strategy']['matrix']['npm'])->toBe(['2.16.0', '2.17.1'])
         ->and($integration['strategy']['matrix']['php'])->toBe(['8.4', '8.5'])
         ->and($integration['strategy']['matrix']['laravel'])->toBe(['12.*', '13.*'])
         ->and($integration['services']['npm']['image'])->toBe('jc21/nginx-proxy-manager:${{ matrix.npm }}')
@@ -125,6 +147,10 @@ it('requires all runtime checks unless release tooling verifies metadata-only pr
         'INTEGRATION_RESULT' => 'success',
         'METADATA_ONLY' => 'false',
     ];
+    foreach (['quality', 'test', 'integration'] as $name) {
+        expect($workflow['jobs'][$name]['if'])->toContain("!cancelled() && needs.release-tooling.outputs.metadata_only != 'true'");
+    }
+
     $short = array_replace($full, [
         'QUALITY_RESULT' => 'skipped',
         'TEST_RESULT' => 'skipped',
@@ -137,6 +163,7 @@ it('requires all runtime checks unless release tooling verifies metadata-only pr
         [$short, true],
         [array_replace($full, ['INTEGRATION_RESULT' => 'failure']), false],
         [array_replace($short, ['RELEASE_TOOLING_RESULT' => 'failure']), false],
+        [array_replace($full, ['RELEASE_TOOLING_RESULT' => 'failure']), false],
         [array_replace($short, ['METADATA_ONLY' => 'false']), false],
         [array_replace($short, ['TEST_RESULT' => 'cancelled']), false],
         [array_replace($full, ['QUALITY_RESULT' => 'skipped']), false],
