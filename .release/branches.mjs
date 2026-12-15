@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process'
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { parseArgs } from 'node:util'
 import { config, git, isMain, planRelease, releaseNotes, syncVersion, stableTags, tryGit, verifyPreparedRelease, versionTuple } from './release.mjs'
-import { updateChangelog } from './changelog.mjs'
+import { removeReleaseEntry, updateChangelog } from './changelog.mjs'
 import { requireGreenCi } from './ci.mjs'
 
 function workflow() {
@@ -39,7 +39,7 @@ export function startRelease(version = '', bump = 'patch') {
     return prefix + number
 }
 
-export function prepareRelease(notesFile = null) {
+export function prepareRelease(pullRequest = null) {
     clean()
     const branch = git('branch', '--show-current')
     const number = branchVersion(branch)
@@ -49,23 +49,19 @@ export function prepareRelease(notesFile = null) {
     if (plan.is_existing_release === 'true') throw new Error('Released versions are immutable')
     if (git('rev-parse', main) === git('rev-parse', 'HEAD')) throw new Error('Integrate and commit the release changes first.')
     const settings = config()
-    if (!notesFile && git('log', '-1', '--format=%s') === `⚙️ Chore: set version to ${number}`) {
+    if (git('log', '-1', '--format=%s') === `⚙️ Chore: set version to ${number}`) {
         verifyPreparedRelease('HEAD', number)
         return number
     }
-    requireGreenCi(settings, branch, git('rev-parse', 'HEAD'))
+    requireGreenCi(settings, branch, git('rev-parse', 'HEAD'), execFileSync, pullRequest)
     if (settings.prepare_command) execFileSync(settings.prepare_command[0], [...settings.prepare_command.slice(1), number], { stdio: 'inherit' })
     syncVersion(number)
-    const notes = notesFile ? readFileSync(notesFile, 'utf8') : releaseNotes(number, 'HEAD', null, null, false)
+    const notes = releaseNotes(number, 'HEAD', null, null, false)
     const hadChangelog = existsSync('CHANGELOG.md')
     const original = hadChangelog ? readFileSync('CHANGELOG.md', 'utf8') : ''
-    // Only the untagged version of this release branch may be refreshed.
-    const header = new RegExp(`^##[ \\t]+\\[?v?${number.replaceAll('.', '\\.')}\\]?(?=[ \\t]|$)[^\\n]*(?:\\n|$)`, 'm').exec(original)
-    if (header) {
-        const after = header.index + header[0].length
-        const next = /^##[ \t]+/m.exec(original.slice(after))
-        writeFileSync('CHANGELOG.md', original.slice(0, header.index) + original.slice(next ? after + next.index : original.length))
-    }
+    // Refresh only the untagged release being prepared.
+    const retained = removeReleaseEntry(original, number)
+    if (retained !== original) writeFileSync('CHANGELOG.md', retained)
     updateChangelog(number, notes, null, 'HEAD')
     const paths = [...new Set(['CHANGELOG.md', ...(settings.version_files ?? []).map(entry => entry.path), ...(settings.version_text_files ?? []).map(entry => entry.path), ...(settings.prepare_paths ?? [])])]
     git('add', '--', ...paths)
@@ -104,12 +100,12 @@ export function checkPullRequest(base, head, ref, baseRef = null, draft = false)
 
 export function main(argv = process.argv.slice(2)) {
     const [command, ...args] = argv
-    const { values } = parseArgs({ args, options: { version: { type: 'string' }, 'notes-file': { type: 'string' }, bump: { type: 'string', default: 'patch' }, base: { type: 'string' }, 'base-ref': { type: 'string' }, head: { type: 'string' }, ref: { type: 'string', default: 'HEAD' }, draft: { type: 'boolean', default: false } } })
+    const { values } = parseArgs({ args, options: { version: { type: 'string' }, bump: { type: 'string', default: 'patch' }, base: { type: 'string' }, 'base-ref': { type: 'string' }, head: { type: 'string' }, ref: { type: 'string', default: 'HEAD' }, draft: { type: 'boolean', default: false }, 'pr-number': { type: 'string' }, 'base-sha': { type: 'string' } } })
     if (command === 'start') console.log(startRelease(values.version, values.bump))
-    else if (command === 'prepare') console.log(prepareRelease(values['notes-file']))
+    else if (command === 'prepare') console.log(prepareRelease(values['pr-number'] ? { number: Number(values['pr-number']), baseSha: values['base-sha'] } : null))
     else if (command === 'merge') throw new Error('Merge releases only through a reviewed pull request; local main merges are disabled.')
     else if (command === 'check-pr') checkPullRequest(values.base, values.head, values.ref, values['base-ref'], values.draft)
-    else throw new Error('Usage: node .release/branches.mjs <start [--version X.Y.Z|--bump patch|minor|major]|prepare [--notes-file FILE]|check-pr --base BRANCH --head BRANCH --ref SHA --base-ref BASE_SHA [--draft]>')
+    else throw new Error('Usage: node .release/branches.mjs <start [--version X.Y.Z|--bump patch|minor|major]|prepare|check-pr --base BRANCH --head BRANCH --ref SHA --base-ref BASE_SHA [--draft]>')
 }
 
 if (isMain(import.meta.url)) {

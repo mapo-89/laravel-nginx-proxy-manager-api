@@ -46,6 +46,7 @@ it('exercises authentication, hosts, certificates and two-factor sessions agains
             'forward_host' => '127.0.0.1',
             'forward_port' => 8080,
             'trust_forwarded_proto' => true,
+            'enabled' => false,
             'locations' => [[
                 'path' => '/app',
                 'forward_scheme' => 'http',
@@ -54,7 +55,11 @@ it('exercises authentication, hosts, certificates and two-factor sessions agains
             ]],
         ]);
         $hostId = $host['id'];
-        // Creation returns the pre-configuration row; re-read persisted nginx status.
+        expect((bool) $host['enabled'])->toBeFalse()
+            ->and((bool) $api->hosts()->find($hostId)['enabled'])->toBeFalse();
+        $available = $api->hosts()->update($hostId, ['enabled' => true]);
+        expect((bool) $available['enabled'])->toBeTrue();
+        // Inspect the persisted activation result instead of the initial creation record.
         $storedHost = $api->hosts()->find($hostId);
         $this->assertTrue(
             $storedHost['meta']['nginx_online'] ?? false,
@@ -69,6 +74,11 @@ it('exercises authentication, hosts, certificates and two-factor sessions agains
         expect($updated['forward_port'])->toBe(8082)
             ->and($updated['trust_forwarded_proto'])->toBeFalse()
             ->and($api->hosts()->update($hostId, ['locations' => []])['locations'])->toBe([]);
+        $disabled = $api->hosts()->update($hostId, ['enabled' => false]);
+        expect((bool) $disabled['enabled'])->toBeFalse();
+        $enabled = $api->hosts()->update($hostId, ['enabled' => true]);
+        expect((bool) $enabled['enabled'])->toBeTrue()
+            ->and($enabled['meta']['nginx_online'] ?? false)->toBeTrue();
         $api->hosts()->delete($hostId);
         expect(array_column($api->hosts()->all(), 'id'))->not->toContain($hostId);
         $hostId = null;

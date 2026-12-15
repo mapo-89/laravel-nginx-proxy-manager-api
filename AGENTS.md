@@ -10,8 +10,9 @@ Direct categorized commits on release/X.Y.Z are equally allowed and do not need
 to be squashed. Both kinds of work may be mixed. Ordinary work commits do not
 update version metadata or CHANGELOG.md. Once the intended release scope is
 complete, validate the exact implementation commit through a draft release PR.
-Only after its CI is green, run `node .release/branches.mjs prepare` once to
-collect its changes. Draft release PRs may run full CI without a prepared tip;
+Only after its CI is green, authorize preparation once through the configured
+`release-ready` label. The workflow runs `node .release/branches.mjs prepare`
+to collect its changes. Draft release PRs may run full CI without a prepared tip;
 ready PRs and publication still require a prepared release and fresh checks.
 If more commits follow preparation, defer the refresh until the release scope is
 complete again, then rerun prepare and checks before merging the release PR.
@@ -47,3 +48,23 @@ just to satisfy an update. Compatibility breaks require an explicit major releas
 Collect dependency updates with the other work; prepare once when the release
 scope is complete, refreshing only at finalization if later commits were added.
 No bot commit authorizes a release.
+
+## Label-driven release preparation
+
+When `branch_workflow.prepare_label` is configured, authorize final version
+preparation with `release-ready` and the exact configured label ID. Release notes
+are generated automatically from categorized commits; do not create a separate
+notes file. Approve the final implementation commit only after successful CI.
+Do not silently substitute manual preparation when the workflow fails. Further
+implementation commits require renewed approval. After the version commit,
+mark the PR ready for review and wait for fresh CI. Merging, publication and
+deployment require separate, explicit authorization.
+
+## Metadata-only release CI
+
+Keep this public package self-contained. Do not load executable CI checks
+from private repositories or require private secrets. The release-tooling job
+may use the local metadata-only check only with verified changelog content,
+unchanged source and modes, and successful CI on the exact source. All other
+cases run full CI. Keep the PHP/Laravel and live NPM matrices and the aggregate
+CI gate. Test `.release/release-check.test.mjs` when modifying this logic.

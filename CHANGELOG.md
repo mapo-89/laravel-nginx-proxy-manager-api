@@ -2,6 +2,14 @@
 
 All notable changes to `laravel-nginx-proxy-manager` will be documented in this file.
 
+## v1.1.0 - 2026-12-15
+
+### 🐛 Fixes
+- Preserve NPM API compatibility and enforce release checks
+
+### 🔧 Chores
+- Make public CI self-contained and automate release preparation and notes
+
 ## v1.0.0 - 2026-10-31
 
 Initial release.

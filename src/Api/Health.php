@@ -5,10 +5,10 @@ namespace Mapo89\LaravelNginxProxyManagerApi\Api;
 class Health extends BaseApi
 {
     /**
-     * @return array<string, mixed>
+     * @return array<array-key, mixed>
      */
     public function check(): array
     {
-        return $this->client->get('/');
+        return $this->arrayResponse($this->client->get('/'));
     }
 }

@@ -10,30 +10,33 @@ export function unreleasedSection(document) {
     return { start: match.index, end, text: document.slice(match.index, end) }
 }
 
-export function updateChangelog(version, notes, releaseDate = null, releaseRef = null) {
+const versionHeader = /^##[ \t]+\[?(v?[0-9]+\.[0-9]+\.[0-9]+)\]?(?=[ \t]|$)/gm
+
+export function removeReleaseEntry(document, version) {
     const number = versionTuple(version).join('.')
-    const original = existsSync('CHANGELOG.md') ? readFileSync('CHANGELOG.md', 'utf8')
-        : config().language === 'de' ? '# Änderungsprotokoll\n\n' : '# Changelog\n\n'
-    for (const header of original.matchAll(/^##[ \t]+\[?(v?[0-9]+\.[0-9]+\.[0-9]+)\]?(?=[ \t]|$)/gm)) {
-        if (versionTuple(header[1]).join('.') === number) return false
-    }
-    releaseDate ||= releaseRef ? git('log', '-1', '--format=%cs', releaseRef) : new Date().toISOString().slice(0, 10)
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(releaseDate) || !Number.isFinite(Date.parse(releaseDate)) || new Date(releaseDate).toISOString().slice(0, 10) !== releaseDate) throw new Error('Invalid release date')
+    const match = [...document.matchAll(versionHeader)].find(header => versionTuple(header[1]).join('.') === number)
+    if (!match) return document
+    const after = document.indexOf('\n', match.index)
+    const next = after < 0 ? null : /^##[ \t]+/m.exec(document.slice(after + 1))
+    return document.slice(0, match.index) + (next ? document.slice(after + 1 + next.index) : '')
+}
+
+export function renderChangelog(original, version, notes, releaseDate, tagPrefix, releaseDocument = null) {
+    const number = versionTuple(version).join('.')
+    if ([...original.matchAll(versionHeader)].some(header => versionTuple(header[1]).join('.') === number)) return null
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(releaseDate) || !Number.isFinite(Date.parse(releaseDate))
+        || new Date(releaseDate).toISOString().slice(0, 10) !== releaseDate) throw new Error('Invalid release date')
     let body = notes.trim()
     if (body.startsWith('# Release-Notes ')) body = body.includes('\n') ? body.slice(body.indexOf('\n') + 1).trimStart() : ''
     body = body.replace(/^(?:Changes since|Änderungen seit)[ \t]+`[^`\r\n]+`\.[ \t]*(?:\r?\n|$)/gm, '').trim()
     if (!body) throw new Error('Cannot update CHANGELOG.md with empty release notes.')
-    const entryVersion = config().tag_prefix == null ? version : config().tag_prefix + number
+    const entryVersion = tagPrefix == null ? version : tagPrefix + number
     const entry = `## ${entryVersion} - ${releaseDate}\n\n${body}\n\n`
     let document = original
     let pending = unreleasedSection(document)
-    if (pending && releaseRef) {
-        const snapshot = tryGit('show', `${releaseRef}:CHANGELOG.md`)
-        const releasedPending = snapshot.status === 0 ? unreleasedSection(snapshot.stdout) : null
-        if (releasedPending?.text === pending.text) {
-            document = document.slice(0, pending.start) + document.slice(pending.end)
-            pending = unreleasedSection(document)
-        }
+    if (pending && releaseDocument !== null && unreleasedSection(releaseDocument)?.text === pending.text) {
+        document = document.slice(0, pending.start) + document.slice(pending.end)
+        pending = unreleasedSection(document)
     }
     if (pending && !pending.text.replace(/^[^\n]*(?:\n|$)/, '').trim()) {
         document = document.slice(0, pending.start) + document.slice(pending.end)
@@ -42,7 +45,19 @@ export function updateChangelog(version, notes, releaseDate = null, releaseRef =
     const position = pending?.end ?? /^##[ \t]+/m.exec(document)?.index ?? document.length
     let prefix = document.slice(0, position)
     if (prefix && !prefix.endsWith('\n\n')) prefix = prefix.replace(/\n*$/, '') + '\n\n'
-    writeFileSync('CHANGELOG.md', prefix + entry + document.slice(position))
+    return prefix + entry + document.slice(position)
+}
+
+export function updateChangelog(version, notes, releaseDate = null, releaseRef = null) {
+    const settings = config()
+    const original = existsSync('CHANGELOG.md') ? readFileSync('CHANGELOG.md', 'utf8')
+        : settings.language === 'de' ? '# Änderungsprotokoll\n\n' : '# Changelog\n\n'
+    releaseDate ||= releaseRef ? git('log', '-1', '--format=%cs', releaseRef) : new Date().toISOString().slice(0, 10)
+    const snapshot = releaseRef && unreleasedSection(original) ? tryGit('show', `${releaseRef}:CHANGELOG.md`) : null
+    const updated = renderChangelog(original, version, notes, releaseDate, settings.tag_prefix,
+        snapshot?.status === 0 ? snapshot.stdout : null)
+    if (updated === null) return false
+    writeFileSync('CHANGELOG.md', updated)
     return true
 }
 

@@ -9,7 +9,7 @@ class Certs extends BaseApi
      */
     public function all(): array
     {
-        return $this->client->get('/nginx/certificates');
+        return $this->arrayResponse($this->client->get('/nginx/certificates'));
     }
 
     /**
@@ -18,7 +18,7 @@ class Certs extends BaseApi
      */
     public function create(array $data = []): array
     {
-        return $this->client->post('/nginx/certificates', $data);
+        return $this->arrayResponse($this->client->post('/nginx/certificates', $data));
     }
 
     /**
@@ -26,6 +26,6 @@ class Certs extends BaseApi
      */
     public function renew(string $certiId): array
     {
-        return $this->client->post("/nginx/certificates/{$certiId}/renew");
+        return $this->arrayResponse($this->client->post("/nginx/certificates/{$certiId}/renew"));
     }
 }

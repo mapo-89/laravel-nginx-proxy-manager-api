@@ -21,9 +21,10 @@ certificate management, optional response caching and two-factor authentication.
 - Laravel 12 or 13
 - An Nginx Proxy Manager instance and API credentials
 
-NPM 2.16.0 is the pinned real-integration-test baseline. See the
-[public API contract](API.md) for compatibility and stability boundaries, and
-the [v1.0 readiness checklist](V1_READINESS.md) for outstanding release evidence.
+The live integration matrix pins NPM 2.16.0 as the oldest verified version and
+2.17.1 as the newer tested version. See the [public API contract](API.md) for
+compatibility and stability boundaries, and the [v1.0 verification record](V1_READINESS.md)
+for release and CI evidence.
 
 ## Installation
 
@@ -117,7 +118,18 @@ fields you want to change; `domain_names` must be nonempty when supplied. Set
 Proxy hosts also support SSL, HSTS, HTTP/2, access lists, custom locations and
 advanced configuration. Forwarding ports must be between `1` and `65535`.
 Resource reads, creation and updates return response arrays. Deletion returns
-the decoded NPM result, which can be a boolean.
+the decoded NPM result, which can be a boolean. Host creation returns the
+upstream record. For an enabled host, use a fresh read to check
+`meta.nginx_online` when you need confirmation that Nginx has activated its
+configuration.
+
+To change a host's state, pass `enabled` to an update. Enabling a proxy host
+applies the other fields in the same request and preserves its access list.
+Disabling a host uses NPM's control endpoint before applying other changes.
+Redirect and dead hosts apply other changes before calling the enable endpoint.
+When an update takes multiple requests, a failure can leave earlier changes
+applied. Supply `enabled: false` on creation to start a proxy host disabled and
+enable it later.
 
 Set `trust_forwarded_proto` to `true` or `false` when creating or updating a host
 to control whether Nginx Proxy Manager trusts the forwarded protocol header.
@@ -141,14 +153,12 @@ $certificates = $npm->certs()->all();
 $certificate = $npm->certs()->create([
     'provider' => 'letsencrypt',
     'domain_names' => ['app.example.com'],
-    'meta' => [
-        'letsencrypt_email' => 'admin@example.com',
-        'letsencrypt_agree' => true,
-    ],
 ]);
 
 $npm->certs()->renew('7');
 ```
+
+NPM 2.16.0 uses the email address of the authenticated NPM account for Let's Encrypt.
 
 ### Two-factor authentication and sessions
 
@@ -188,7 +198,8 @@ remain until their configured lifetime expires; writes do not invalidate them.
 Disable response caching when subsequent reads must reflect writes immediately.
 
 Invalid host data throws `Illuminate\Validation\ValidationException`.
-Authentication and API failures throw `RuntimeException`; authentication without
+Resource HTTP failures expose the status and optional `Retry-After` value through
+`ApiRequestException`, a subclass of `RuntimeException`. Authentication without
 a required two-factor code throws
 `Mapo89\LaravelNginxProxyManagerApi\Api\Utils\TwoFactorRequiredException`.
 A repeated HTTP 401 after automatic email/password reauthentication throws

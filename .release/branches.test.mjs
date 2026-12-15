@@ -106,7 +106,7 @@ test('preparation waits for the latest exact-commit PR CI success before changin
     const originalPath = process.env.PATH
     process.env.PATH = bin + ':' + originalPath
     context.after(() => { process.env.PATH = originalPath })
-    const success = { headSha: before, headBranch: 'release/1.1.0', event: 'pull_request', status: 'completed', conclusion: 'success' }
+    const success = { number: 1, headSha: before, headBranch: 'release/1.1.0', event: 'pull_request', status: 'completed', conclusion: 'success' }
     const mock = runs => writeFileSync(bin + '/gh', '#!/usr/bin/env node\nprocess.stdout.write(' + JSON.stringify(JSON.stringify(runs)) + ')\n', { mode: 0o755 })
 
     for (const runs of [[], [{ ...success, headSha: '0'.repeat(40) }], [{ ...success, headBranch: 'feature/other' }], [{ ...success, event: 'push' }], [{ ...success, status: 'in_progress', conclusion: '' }, success], [{ ...success, conclusion: 'failure' }, success], [{ ...success, conclusion: 'cancelled' }]]) {
@@ -144,14 +144,15 @@ test('a bump request starts the next release even when main is already tagged', 
     assert.equal(startRelease(), 'release/1.0.1')
 })
 
-test('reviewed translated notes are kept as the single publication source', context => {
+test('release preparation uses automatic notes and rejects manual notes overrides', context => {
     const f = setup(context); feature(f); startRelease('1.1.0')
     f.git('merge', '--squash', 'feature/first'); f.commit('✨ Feature: Add first')
-    const file = f.directory + '/.git/reviewed.md'; writeFileSync(file, '### ✨ Neue Funktionen\n- Erstes Feature hinzugefügt.\n')
-    // Keep input notes outside the worktree to enforce a clean release preparation.
-    prepareRelease(file)
-    const expected = preparedNotes('HEAD', '1.1.0')
-    assert.ok(expected.includes('hinzugefügt'))
+    const before = f.git('rev-parse', 'HEAD')
+    const result = f.cli(script, ['prepare', '--notes-file', 'ignored.md'])
+    assert.notEqual(result.status, 0)
+    assert.equal(f.git('rev-parse', 'HEAD'), before)
+    prepareRelease()
+    assert.match(preparedNotes('HEAD', '1.1.0'), /Add first/)
     f.git('switch', 'main'); mergeRelease('1.1.0')
     assert.equal(planRelease('push').version, '1.1.0')
 })

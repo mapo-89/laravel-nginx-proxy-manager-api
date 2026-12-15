@@ -35,6 +35,94 @@ it('supports different proxy types', function () {
     );
 });
 
+it('preserves the host resource type after rejecting a create overload', function () {
+    fakeNpmApi();
+    $hosts = NginxProxyManagerApi::make()->hosts();
+
+    expect(fn () => $hosts->create('dead', ['domain_names' => ['example.test']]))
+        ->toThrow(InvalidArgumentException::class);
+    $hosts->find(7);
+
+    Http::assertNotSent(fn ($request) => str_contains($request->url(), '/dead-hosts/'));
+    Http::assertSent(fn ($request) => str_ends_with($request->url(), '/proxy-hosts/7'));
+});
+
+it('serializes redirection updates using their own schema', function () {
+    fakeNpmApi();
+    $hosts = NginxProxyManagerApi::make()->hosts('redirection');
+    $hosts->update(7, ['forward_scheme' => 'auto', 'forward_http_code' => '301', 'preserve_path' => '0']);
+
+    Http::assertSent(fn ($request) => $request->method() === 'PUT'
+        && str_ends_with($request->url(), '/redirection-hosts/7')
+        && $request->data() === ['forward_scheme' => 'auto', 'forward_http_code' => 301, 'preserve_path' => false]);
+});
+
+it('rejects invalid outbound host shapes before network access', function (array $invalid) {
+    Http::fake();
+    $hosts = NginxProxyManagerApi::make()->hosts();
+
+    expect(fn () => $hosts->update(7, $invalid))->toThrow(ValidationException::class);
+    Http::assertNothingSent();
+})->with([
+    [['domain_names' => [4 => 'example.test']]],
+    [['unexpected_field' => 'example']],
+    [['certificate_id' => '']],
+    [['locations' => '']],
+]);
+
+it('enables a proxy host and applies its field changes in the same NPM update', function (array $changes, int $accessListId) {
+    $url = 'https://npm.example.test/api/nginx/proxy-hosts/7';
+    $host = ['enabled' => true, 'access_list_id' => $accessListId, 'meta' => ['nginx_online' => true]];
+    Http::preventStrayRequests();
+    Http::fake([$url => Http::sequence()->push(['enabled' => false, 'access_list_id' => 12])->push($host)]);
+    $hosts = NginxProxyManagerApi::make(['url' => 'https://npm.example.test', 'token' => 'fixture', 'cache_responses' => true])->hosts();
+
+    expect($hosts->update(7, ['enabled' => true] + $changes))->toBe($host);
+    $requests = Http::recorded()->map(fn ($pair) => $pair[0])->all();
+
+    expect(array_map(fn ($request) => $request->method(), $requests))->toBe(['GET', 'PUT'])
+        ->and($requests[1]->data())->toBe(['enabled' => true] + $changes);
+})->with([
+    'existing access list' => [[], 12],
+    'access list supplied with activation' => [['access_list_id' => 17], 17],
+]);
+
+it('uses the dedicated control endpoint where needed and reads the resulting host', function (string $type, bool $enabled, array $fields) {
+    $url = "https://npm.example.test/api/nginx/{$type}-hosts/7";
+    $operation = $enabled ? 'enable' : 'disable';
+    Http::preventStrayRequests();
+    Http::fake([
+        $url => Http::sequence()->push(['enabled' => ! $enabled])
+            ->push($fields)->push(['enabled' => $enabled] + $fields),
+        $url.'/'.$operation => Http::response('true', 200, ['Content-Type' => 'application/json']),
+    ]);
+    $hosts = NginxProxyManagerApi::make(['url' => 'https://npm.example.test', 'token' => 'fixture', 'cache_responses' => true])->hosts($type);
+
+    expect($hosts->update(7, ['enabled' => $enabled] + $fields))->toBe(['enabled' => $enabled] + $fields);
+    $requests = Http::recorded()->map(fn ($pair) => $pair[0])->all();
+
+    expect(array_map(fn ($request) => $request->method(), $requests))
+        ->toBe($enabled ? ['GET', 'PUT', 'POST', 'GET'] : ['GET', 'POST', 'PUT', 'GET']);
+    expect($requests[$enabled ? 1 : 2]->data())->toBe($fields);
+})->with([
+    'disable a proxy' => ['proxy', false, ['forward_port' => 8085]],
+    'enable a redirect' => ['redirection', true, ['preserve_path' => true]],
+]);
+
+it('preserves the published disabled proxy creation contract', function () {
+    Http::fake([
+        '*tokens' => Http::response(['token' => 'test-token']),
+        '*proxy-hosts' => Http::response(['id' => 7, 'enabled' => false], 201),
+    ]);
+    $hosts = NginxProxyManagerApi::make()->hosts();
+
+    expect($hosts->create(['domain_names' => ['example.test'], 'enabled' => false]))
+        ->toBe(['id' => 7, 'enabled' => false]);
+    Http::assertSent(fn ($request) => $request->method() === 'POST'
+        && str_ends_with($request->url(), '/proxy-hosts')
+        && $request->data()['enabled'] === false);
+});
+
 it('creates a proxy host with valid data', function () {
     fakeNpmApi();
 

@@ -1,8 +1,6 @@
 # Public API contract
 
-This document defines the intended stable API for the first 1.0 release. It is a
-release candidate contract until that release is explicitly approved and tagged.
-No version is prepared by writing this document.
+This document defines the stable public API of the 1.x package.
 
 ## Compatibility
 
@@ -10,11 +8,12 @@ No version is prepared by writing this document.
 | --- | --- |
 | PHP | Minimum 8.4; CI covers 8.4 and 8.5. |
 | Laravel | 12 and 13; Laravel 11 is not supported. |
-| Nginx Proxy Manager | 2.16.0 is the pinned live-test baseline. Compatibility is verified when the real integration CI passes, not by mocked tests alone. |
+| Nginx Proxy Manager | The live CI matrix pins 2.16.0 and 2.17.1. The oldest verified version is 2.16.0. |
 | Pest | Version 4 is a development dependency. It is not required by consumers. |
 
-Older NPM versions are not part of the verified compatibility promise. New NPM
-versions must pass the live suite before they are added to the support matrix.
+The pinned images define the verified compatibility matrix. Versions older than
+2.16.0 are outside that matrix. New NPM versions must pass the live suite before
+they are added.
 The optional `trust_forwarded_proto` field is omitted unless supplied.
 
 ## Client construction and Laravel integration
@@ -45,7 +44,7 @@ file is `config/nginx-proxy-manager-api.php`; its publish tag is
 The configuration keys, environment variables, defaults and units in the
 [README configuration table](README.md#configuration) are public API. Cache
 lifetimes are in **minutes**; connection/request timeouts are in **seconds**.
-Login requires URL, email and password; an explicit nonempty bearer token can
+Login requires URL, email and password even when an explicit token is configured; an explicit nonempty bearer token can
 replace email/password for resource calls. URL normalization accepts a trailing
 slash and adds `/api` when necessary.
 
@@ -84,6 +83,13 @@ Supported proxy-host fields are `domain_names`, `forward_scheme`, `forward_host`
 `trust_forwarded_proto`, `http2_support`, `block_exploits`, `caching_enabled`,
 `allow_websocket_upgrade`, `access_list_id`, `advanced_config`, `enabled`, `meta`
 and `locations`. Metadata is serialized as a JSON object, including when empty.
+Host update fields are validated against the selected host type. Redirect hosts
+accept `forward_scheme: auto`. State changes bypass cached reads. Proxy host
+activation uses the update endpoint to preserve access list rules. Disabling
+any host, and enabling a redirect or dead host, uses NPM's control endpoints. Create a
+disabled proxy host with `enabled: false` and enable it later through an update.
+A created record confirms persistence. For an enabled host, check the fresh
+persisted `meta.nginx_online` value for activation.
 Custom locations and their required/optional fields follow the
 [README](README.md#proxy-hosts). An empty location list clears them.
 
@@ -104,6 +110,7 @@ The public low-level class is `Api\Utils\ApiClient`:
 | `authenticate(?string $code = null): array` | Returns `token`, `expires`, `two_factor`. |
 | `refreshToken(string $token): array` | Returns `token`, `expires`; needs only URL and a nonblank token. |
 | `execute(string $method, string $endpoint = '', array $parameters = [], bool $asArray = true): mixed` | Accepts GET, POST, PUT, PATCH and DELETE, case-insensitively. |
+| `getFresh(string $url = '', array $parameters = []): mixed` | Decoded GET from NPM, bypassing the response cache. |
 | `get/post/put/patch/delete(string $url = '', array $parameters = [], bool $asArray = true): mixed` | Convenience methods for `execute()`. |
 
 The default low-level result is JSON decoded with objects represented as
@@ -127,12 +134,13 @@ consistency must disable response caching. Cache-key formats are internal API.
 
 | Failure | Public exception type |
 | --- | --- |
-| Missing configuration, unsupported HTTP method, blank renewal token or unsupported creation type | `InvalidArgumentException` |
+| Missing configuration, unsupported HTTP method, blank renewal token or unsupported host type | `InvalidArgumentException` |
 | Unknown resource method | `BadMethodCallException` |
 | Invalid host/location payload | `Illuminate\Validation\ValidationException` |
 | Login requires a missing 2FA code | `Api\Utils\TwoFactorRequiredException` (a `RuntimeException`) |
 | Repeated HTTP 401 after automatic password reauthentication | `Illuminate\Validation\UnauthorizedException` |
-| Other resource HTTP failure or failed authentication/renewal | `RuntimeException` |
+| Other resource HTTP failure | `Api\Utils\ApiRequestException` (a `RuntimeException`) with `status`, exception code and optional `retryAfter` |
+| Invalid successful array response or failed authentication/renewal | `RuntimeException` |
 | Resource transport/connection failure | `Illuminate\Http\Client\ConnectionException` |
 
 Exceptions from authentication/renewal intentionally wrap transport failures as

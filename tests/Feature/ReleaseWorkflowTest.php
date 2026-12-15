@@ -1,5 +1,6 @@
 <?php
 
+use Symfony\Component\Process\Process;
 use Symfony\Component\Yaml\Yaml;
 
 it('publishes only successful trusted main pushes or manually verified commits', function () {
@@ -8,9 +9,9 @@ it('publishes only successful trusted main pushes or manually verified commits',
     $release = $workflow['jobs']['release'];
     $steps = collect($release['steps']);
     $checkout = $steps->first(fn ($step) => str_starts_with($step['uses'] ?? '', 'actions/checkout@'));
-    $manual = $steps->firstWhere('name', 'Verify CI for manual release');
+    $manual = $steps->firstWhere('name', 'Verify latest successful CI on main');
     $publishIndex = $steps->search(fn ($step) => str_contains($step['run'] ?? '', 'gh release create'));
-    $manualIndex = $steps->search(fn ($step) => $step['name'] === 'Verify CI for manual release');
+    $manualIndex = $steps->search(fn ($step) => $step['name'] === 'Verify latest successful CI on main');
 
     expect($trigger['workflows'])->toBe(['run-tests'])
         ->and($trigger['types'])->toBe(['completed'])
@@ -25,8 +26,8 @@ it('publishes only successful trusted main pushes or manually verified commits',
         ->and($checkout['with']['ref'])->toBe('${{ github.event.workflow_run.head_sha || github.sha }}')
         ->and($checkout['with']['persist-credentials'])->toBeFalse()
         ->and($manual['env']['RELEASE_SHA'])->toBe('${{ steps.plan.outputs.sha }}')
-        ->and($manual['if'])->toContain("github.event_name == 'workflow_dispatch'")
-        ->and($manual['run'])->toContain('--workflow main.yml', '--commit "$RELEASE_SHA"', '--event push', 'exit 1')
+        ->and($manual['if'])->toBe("steps.plan.outputs.should_release == 'true'")
+        ->and($manual['run'])->toContain('--workflow main.yml', '--commit "$RELEASE_SHA"', '--event push', 'sort_by(.number)', 'exit 1')
         ->and($publishIndex)->not->toBeFalse()
         ->and($manualIndex)->not->toBeFalse()
         ->and($manualIndex)->toBeLessThan($publishIndex);
@@ -43,7 +44,13 @@ it('includes every required check in the CI workflow that authorizes publication
     $matrix = $workflow['jobs']['test']['strategy']['matrix'];
 
     expect($workflow['name'])->toBe('run-tests')
-        ->and($workflow['on']['push']['branches'])->toBe(['main', 'release/**'])
+        ->and($workflow['on']['push']['branches'])->toBe(['main'])
+        ->and($workflow['on'])->toHaveKey('workflow_dispatch')
+        ->and($workflow['on']['pull_request']['branches'])->toBe(['main', 'release/**'])
+        ->and($workflow['on']['pull_request']['types'])->toContain('labeled', 'unlabeled')
+        ->and($workflow['run-name'])->toContain("format('Release approval change for PR #{0}'", "format('Release PR #{0} at base {1}'")
+        ->and($workflow['concurrency']['group'])->toContain("github.event.action == 'unlabeled'", "'approval' || 'source'")
+        ->and($workflow['concurrency']['cancel-in-progress'])->toBeTrue()
         ->and($workflow['on']['push'])->not->toHaveKey('paths')
         ->and($workflow['jobs'])->toHaveKeys(['quality', 'release-tooling', 'test'])
         ->and($matrix['php'])->toBe(['8.4', '8.5'])
@@ -65,20 +72,39 @@ it('includes every required check in the CI workflow that authorizes publication
     }
 });
 
+it('records the exact release PR snapshot and enforces workflow approval on the ready PR', function () {
+    $workflow = Yaml::parseFile(dirname(__DIR__, 2).'/.github/workflows/main.yml');
+    $steps = collect($workflow['jobs']['release-tooling']['steps']);
+    $snapshot = $steps->first(fn ($step) => str_starts_with($step['name'], 'Release PR #'));
+    $approval = collect($workflow['jobs']['ci']['steps'])->first(fn ($step) => str_contains($step['run'] ?? '', '.release/approval.mjs --pr'));
+
+    expect($snapshot)->not->toBeNull()
+        ->and($snapshot['name'])->toContain('github.event.pull_request.number', 'github.event.pull_request.base.sha')
+        ->and($snapshot['run'])->toContain('PR_BASE_SHA', 'PR_HEAD_SHA', '^{tree}')
+        ->and($approval)->not->toBeNull()
+        ->and($workflow['jobs']['ci']['permissions']['actions'])->toBe('read')
+        ->and($approval['env']['PR_ACTION'])->toBe('${{ github.event.action }}')
+        ->and($approval['run'])->toContain('--action "$PR_ACTION"')
+        ->and($approval['if'])->toContain("github.event.pull_request.base.ref == 'main'")->not->toContain('github.event.pull_request.draft');
+});
+
 it('runs guarded cleanup only after publication and tagged changelog verification', function () {
     $workflow = Yaml::parseFile(dirname(__DIR__, 2).'/.github/workflows/release.yml');
     $steps = collect($workflow['jobs']['release']['steps']);
+    $approvalIndex = $steps->search(fn ($step) => str_contains($step['run'] ?? '', '.release/approval.mjs --merge'));
     $publishIndex = $steps->search(fn ($step) => str_contains($step['run'] ?? '', 'gh release create'));
     $verifyIndex = $steps->search(fn ($step) => str_contains($step['run'] ?? '', '.release/publish-changelog.mjs'));
     $cleanupIndex = $steps->search(fn ($step) => str_contains($step['run'] ?? '', '.release/cleanup.mjs'));
 
-    expect($publishIndex)->not->toBeFalse()
+    expect($approvalIndex)->not->toBeFalse()
+        ->and($publishIndex)->not->toBeFalse()
+        ->and($publishIndex)->toBeGreaterThan($approvalIndex)
         ->and($verifyIndex)->not->toBeFalse()
         ->and($cleanupIndex)->not->toBeFalse()
         ->and($cleanupIndex)->toBeGreaterThan($verifyIndex)
         ->and($verifyIndex)->toBeGreaterThan($publishIndex)
         ->and($steps[$cleanupIndex]['if'])->not->toContain('always(', 'failure(', 'cancelled(')
-        ->and($steps[$cleanupIndex]['run'])->toContain('--release-file', '--open-prs-file');
+        ->and($steps[$cleanupIndex]['run'])->toContain('--release-file', '--open-prs-file', '-f base=', '-f head=');
 });
 
 it('requires real NPM integration as part of the aggregate CI gate', function () {
@@ -89,7 +115,7 @@ it('requires real NPM integration as part of the aggregate CI gate', function ()
     $composer = json_decode(file_get_contents(dirname(__DIR__, 2).'/composer.json'), true);
     $liveStep = collect($integration['steps'])->firstWhere('name', 'Test real NPM API');
 
-    expect($integration['strategy']['matrix']['npm'])->toBe(['2.16.0'])
+    expect($integration['strategy']['matrix']['npm'])->toBe(['2.16.0', '2.17.1'])
         ->and($integration['strategy']['matrix']['php'])->toBe(['8.4', '8.5'])
         ->and($integration['strategy']['matrix']['laravel'])->toBe(['12.*', '13.*'])
         ->and($integration['services']['npm']['image'])->toBe('jc21/nginx-proxy-manager:${{ matrix.npm }}')
@@ -108,5 +134,42 @@ it('requires real NPM integration as part of the aggregate CI gate', function ()
         $variable = array_search($expression, $gateStep['env'], true);
         expect($variable)->not->toBeFalse();
         expect($gateStep['run'])->toContain('test "$'.$variable.'" = success');
+    }
+});
+
+it('requires all runtime checks unless release tooling verifies metadata-only preparation', function () {
+    $workflow = Yaml::parseFile(dirname(__DIR__, 2).'/.github/workflows/main.yml');
+    $gate = $workflow['jobs']['ci']['steps'][0];
+    $full = [
+        'RELEASE_TOOLING_RESULT' => 'success',
+        'QUALITY_RESULT' => 'success',
+        'TEST_RESULT' => 'success',
+        'INTEGRATION_RESULT' => 'success',
+        'METADATA_ONLY' => 'false',
+    ];
+    foreach (['quality', 'test', 'integration'] as $name) {
+        expect($workflow['jobs'][$name]['if'])->toContain("!cancelled() && needs.release-tooling.outputs.metadata_only != 'true'");
+    }
+
+    $short = array_replace($full, [
+        'QUALITY_RESULT' => 'skipped',
+        'TEST_RESULT' => 'skipped',
+        'INTEGRATION_RESULT' => 'skipped',
+        'METADATA_ONLY' => 'true',
+    ]);
+
+    foreach ([
+        [$full, true],
+        [$short, true],
+        [array_replace($full, ['INTEGRATION_RESULT' => 'failure']), false],
+        [array_replace($short, ['RELEASE_TOOLING_RESULT' => 'failure']), false],
+        [array_replace($full, ['RELEASE_TOOLING_RESULT' => 'failure']), false],
+        [array_replace($short, ['METADATA_ONLY' => 'false']), false],
+        [array_replace($short, ['TEST_RESULT' => 'cancelled']), false],
+        [array_replace($full, ['QUALITY_RESULT' => 'skipped']), false],
+    ] as [$environment, $expected]) {
+        $process = new Process(['bash', '-c', $gate['run']], env: $environment);
+        $process->run();
+        expect($process->isSuccessful())->toBe($expected);
     }
 });
